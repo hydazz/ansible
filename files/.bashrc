@@ -115,5 +115,5 @@ fi
 # warpify shell
 printf '\eP$f{"hook": "SourcedRcFileForWarp", "value": { "shell": "bash"}}\x9c'
 
-# print neofetch motd
-neofetch
+# print fastfetch motd
+fastfetch

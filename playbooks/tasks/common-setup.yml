@@ -1,0 +1,96 @@
+---
+# apt: cache refresh (Debian/Ubuntu only)
+- name: apt | refresh cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+  when: ansible_facts.os_family == 'Debian'
+  tags: [apt, base]
+
+# sshd: baseline hardening
+- name: ssh | configure sshd options
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "^#?{{ item.option }}\\s"
+    line: "{{ item.option }} {{ item.value }}"
+    state: present
+    validate: /usr/sbin/sshd -t -f %s
+  loop:
+    - { option: PermitRootLogin, value: "yes" }
+    - { option: PasswordAuthentication, value: "no" }
+    - { option: ChallengeResponseAuthentication, value: "no" }
+    - { option: UsePAM, value: "yes" }
+    - { option: PubkeyAuthentication, value: "yes" }
+  notify: restart sshd
+  tags: [ssh]
+
+# user: root authorized key
+- name: users | install root authorized key
+  ansible.builtin.authorized_key:
+    user: root
+    state: present
+    exclusive: "{{ 'proxmox' not in group_names }}"
+    key: "{{ root_public_key }}"
+  tags: [users, ssh]
+
+# packages: must have packages
+- name: packages | install must have packages
+  ansible.builtin.apt:
+    name:
+      - fastfetch
+      - gpg
+      - apt-transport-https
+      - ca-certificates
+      - curl
+      - gnupg
+      - lsb-release
+    state: present
+    install_recommends: true
+    update_cache: false
+  when: ansible_facts.os_family == 'Debian'
+  tags: [packages]
+# motd/fastfetch: config dir
+- name: motd | create fastfetch config dir
+  ansible.builtin.file:
+    path: /root/.config/fastfetch
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  tags: [motd]
+# motd/fastfetch: config
+- name: motd | install fastfetch config
+  ansible.builtin.copy:
+    src: ../files/fastfetch.jsonc
+    dest: /root/.config/fastfetch/config.jsonc
+    owner: root
+    group: root
+    mode: "0644"
+  tags: [motd]
+# motd: remove legacy motd bits
+- name: motd | remove update-motd snippets
+  ansible.builtin.file:
+    path: /etc/update-motd.d
+    state: absent
+  tags: [motd]
+- name: motd | remove static motd
+  ansible.builtin.file:
+    path: /etc/motd
+    state: absent
+  tags: [motd]
+
+# shell profile
+- name: shell | install root .bashrc
+  ansible.builtin.copy:
+    src: ../files/.bashrc
+    dest: /root/.bashrc
+    owner: root
+    group: root
+    mode: "0644"
+  tags: [shell]
+
+# time: set timezone
+- name: time | set timezone
+  ansible.builtin.timezone:
+    name: Australia/Melbourne
+  tags: [time]

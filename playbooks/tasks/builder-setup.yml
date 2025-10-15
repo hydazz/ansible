@@ -1,0 +1,47 @@
+# tasks/main.yml
+---
+# users: jenkins account
+- name: users | ensure jenkins user
+  ansible.builtin.user:
+    name: jenkins
+    shell: /bin/bash
+    create_home: true
+    state: present
+  tags: [users]
+- name: users | install jenkins authorized key
+  ansible.builtin.authorized_key:
+    user: jenkins
+    state: present
+    exclusive: true
+    key: "{{ jenkins_public_key }}"
+  tags: [users, ssh]
+
+# docker: engine install + group membership
+- name: docker | install and configure
+  ansible.builtin.include_role:
+    name: geerlingguy.docker
+  vars:
+    docker_install_compose: true
+    docker_users:
+      - jenkins
+    docker_daemon_options:
+      storage-driver: overlay2
+    docker_package_state: present
+  tags: [docker]
+
+# packages: builder toolchain (Debian/Ubuntu)
+- name: packages | install builder toolchain
+  ansible.builtin.apt:
+    name:
+      #- btrfs-progs
+      #- e2fsprogs
+      - git
+      - iptables
+      - openjdk-21-jre
+      #- xfsprogs
+      - xz-utils
+      - yq
+    state: present
+    install_recommends: true
+    update_cache: false
+  tags: [packages]

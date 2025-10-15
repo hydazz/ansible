@@ -1,60 +1,90 @@
 ---
-- name: Upgrade All Hosts and Check Kernel
+- name: upgrade hosts and manage kernels
   hosts: all
+  become: true
+  gather_facts: true
   collections:
     - community.general
-  become: true
 
-  vars:
-    excluded_hosts: []
-
-  tasks:
-    - name: Update Package Cache
+  pre_tasks:
+    - name: apt | refresh cache (Debian/Ubuntu)
       ansible.builtin.apt:
-        update_cache: yes
+        update_cache: true
+        cache_valid_time: 3600
+      when: ansible_facts.os_family == 'Debian'
+      tags: [apt]
 
-    - name: Upgrade All Packages and Autoremove
+    - name: apt | dist-upgrade and autoremove
       ansible.builtin.apt:
         upgrade: dist
-        autoremove: yes
+        autoremove: true
         purge: true
-      when: inventory_hostname not in excluded_hosts
+      when: ansible_facts.os_family == 'Debian'
+      tags: [apt]
 
-    - name: Check if Newer Kernel Available
-      ansible.builtin.shell:
-        cmd: needrestart -k -p > /dev/null; echo $?
-      register: kernel_check
-      changed_when: kernel_check.stdout == "2"
-      ignore_errors: true
+  tasks:
+    - name: kernel | check if newer kernel is active-required
+      ansible.builtin.command: needrestart -k -p
+      register: needrestart_check
+      changed_when: false
+      failed_when: false
+      tags: [kernel]
 
-    - name: Reboot the Host if Newer Kernel Available
+    - name: reboot | apply new kernel if required
       ansible.builtin.reboot:
-      when: kernel_check.stdout == "2" and inventory_hostname not in groups['lxc'] + groups['proxmox'] + groups['k8s'] + excluded_hosts
+        reboot_timeout: 300
+      when:
+        - needrestart_check.rc == 2
+        - inventory_hostname not in (groups.get('lxc', []) + groups.get('proxmox', []))
+      tags: [kernel, reboot]
+
+    - name: facts | refresh after potential reboot
+      ansible.builtin.setup:
+      tags: [facts]
 
   post_tasks:
-    - name: Grab and Display Kernel Information
-      block:
-        - name: Grab Current Kernel
-          command: uname -r
-          register: current_kernel
+    - name: kernel | capture current kernel
+      ansible.builtin.command: uname -r
+      register: current_kernel
+      changed_when: false
+      when:
+        - inventory_hostname not in (groups.get('lxc', []) + groups.get('proxmox', []))
+      tags: [kernel]
 
-        - name: Grab Old Kernels
-          shell: >
-            dpkg-query -W -f'${Package}\n' 'linux-*' |
-            sed -nr 's/.*-([0-9]+(\.[0-9]+){2}-[^-]+).*/\1 &/p' |
-            linux-version sort |
-            awk '($1==c){exit} {print $2}' c=$(uname -r | cut -f1,2 -d-)
-          register: old_kernels
+    - name: kernel | list old installed kernels (Debian/Ubuntu)
+      ansible.builtin.shell: >
+        dpkg-query -W -f='${Package}\n' 'linux-*' |
+        sed -nr 's/.*-([0-9]+(\.[0-9]+){2}-[^-]+).*/\1 &/p' |
+        linux-version sort |
+        awk '($1==c){exit} {print $2}' c=$(uname -r | cut -f1,2 -d-)
+      args:
+        executable: /bin/bash
+      register: old_kernels
+      changed_when: false
+      failed_when: false
+      when:
+        - ansible_facts.os_family == 'Debian'
+        - inventory_hostname not in (groups.get('lxc', []) + groups.get('proxmox', []))
+      tags: [kernel]
 
-        - name: Display Current and Old Kernels
-          debug:
-            msg: "Current Kernel: {{ current_kernel.stdout }}, Old Kernels: {{ old_kernels.stdout_lines }}"
-      when: inventory_hostname not in groups['lxc'] + groups['proxmox']
+    - name: kernel | show current and old kernels
+      ansible.builtin.debug:
+        msg:
+          - Current kernel: "{{ current_kernel.stdout }}"
+          - Old kernels: "{{ old_kernels.stdout_lines | default([]) }}"
+      when:
+        - inventory_hostname not in (groups.get('lxc', []) + groups.get('proxmox', []))
+      tags: [kernel]
 
-    - name: Purge Old Kernels
+    - name: apt | purge old kernels
       ansible.builtin.apt:
         name: "{{ old_kernels.stdout_lines }}"
         state: absent
         purge: true
         clean: true
-      when: inventory_hostname not in groups['lxc'] + groups['proxmox']
+      when:
+        - ansible_facts.os_family == 'Debian'
+        - inventory_hostname not in (groups.get('lxc', []) + groups.get('proxmox', []))
+        - old_kernels.stdout_lines is defined
+        - old_kernels.stdout_lines | length > 0
+      tags: [apt, kernel]
